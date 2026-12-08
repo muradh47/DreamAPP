@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
     private static final int JOB = 8401;
     private static final int MAX_BODY = 24 * 1024 * 1024;
     private static final ExecutorService SYNC = Executors.newSingleThreadExecutor();
-    private EditText deviceKey;
+    private EditText server, username, password, deviceKey;
     private TextView status;
     private Button refresh;
     private final SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> renderStatus();
@@ -65,13 +65,20 @@ public class MainActivity extends Activity {
         label(content, "Sync live TV, movies and series to DTV Service Updates.", 16);
         status = label(content, "", 17);
 
+        server = field(content, "Xtream server URL", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        username = field(content, "Xtream username", InputType.TYPE_CLASS_TEXT);
+        password = field(content, "Xtream password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        try {
+            JSONObject saved=readSettings(this);
+            if(saved!=null){server.setText(saved.getString("url"));username.setText(saved.getString("username"));password.setText(saved.getString("password"));}
+        } catch(Exception ignored) {}
         deviceKey = field(content, "Device key from admindtv.com/admin", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         addButton(content, "Connect and sync", () -> startSync(true));
         refresh = addButton(content, "Sync now", () -> startSync(false));
         addButton(content, "Disconnect this device", () -> {
             getSystemService(JobScheduler.class).cancel(JOB);
             preferences(this).edit().clear().apply();
-            deviceKey.setText("");
+            server.setText(""); username.setText(""); password.setText(""); deviceKey.setText("");
             renderStatus();
         });
         renderStatus();
@@ -105,7 +112,7 @@ public class MainActivity extends Activity {
     }
     private EditText field(LinearLayout parent,String hint,int type) {
         EditText view=new EditText(this);
-        view.setHint(hint); view.setInputType(type); view.setSingleLine(true);
+        view.setSaveEnabled(false); view.setHint(hint); view.setInputType(type); view.setSingleLine(true);
         view.setTextColor(Color.WHITE); view.setHintTextColor(Color.rgb(207,193,226));
         parent.addView(view); return view;
     }
@@ -118,15 +125,25 @@ public class MainActivity extends Activity {
     private void startSync(boolean pairing) {
         if(foregroundSync)return;
         String code=deviceKey.getText().toString().trim();
-        if(pairing&&!code.matches("[a-f0-9]{48}")){status.setText("Enter the device key from DTV admin.");return;}
+        if(pairing&&(!code.isEmpty()||!preferences(this).contains("settings"))&&!code.matches("[a-f0-9]{48}")){status.setText("Enter the device key from DTV admin.");return;}
+        String url=server.getText().toString().trim().replaceFirst("/+$","");
+        String user=username.getText().toString(), pass=password.getText().toString();
+        if(pairing){
+            try {
+                java.net.URI uri=new java.net.URI(url);
+                if(!("http".equalsIgnoreCase(uri.getScheme())||"https".equalsIgnoreCase(uri.getScheme()))||uri.getHost()==null||uri.getUserInfo()!=null||uri.getRawQuery()!=null||uri.getFragment()!=null)throw new Exception();
+            } catch(Exception error){status.setText("Enter the full Xtream server URL, including the port if required.");return;}
+            if(user.isEmpty()||pass.isEmpty()){status.setText("Enter your Xtream username and password.");return;}
+        }
         foregroundSync=true;
         refresh.setEnabled(false);
         status.setText(pairing?"Connecting to DTV Service Updates…":"Fetching the catalogue…");
         SYNC.execute(() -> {
             try {
-                JSONObject settings=pairing?redeemDeviceKey(code):readSettings(this);
+                JSONObject settings=pairing&&!code.isEmpty()?redeemDeviceKey(code):readSettings(this);
                 if(settings==null)throw new SyncFailure("Connect using a device key first.");
                 if(pairing){
+                    settings.put("url",url).put("username",user).put("password",pass);
                     writeSettings(this,settings);
                     runOnUiThread(() -> {deviceKey.setText("");status.setText("Device paired. Fetching the Xtream catalogue…");});
                     JobInfo background=new JobInfo.Builder(JOB,new ComponentName(this,SyncJob.class))
@@ -149,7 +166,7 @@ public class MainActivity extends Activity {
             try(InputStream in=status==200?conn.getInputStream():conn.getErrorStream()){
                 JSONObject result=in==null?new JSONObject():new JSONObject(read(in,65536));
                 if(status!=200)throw new SyncFailure(result.optString("error","DTV pairing returned HTTP "+status+"."));
-                for(String field:new String[]{"url","username","password","deviceKey"})result.getString(field);
+                result.getString("deviceKey");
                 return result;
             }
         }finally{conn.disconnect();}
