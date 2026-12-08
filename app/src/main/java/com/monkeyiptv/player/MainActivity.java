@@ -44,85 +44,93 @@ public class MainActivity extends Activity {
     private static final int JOB = 8401;
     private static final int MAX_BODY = 24 * 1024 * 1024;
     private static final ExecutorService SYNC = Executors.newSingleThreadExecutor();
-    private EditText server, username, password, deviceKey;
-    private TextView status;
-    private Button refresh, connect, logout;
-    private final SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> renderStatus();
-
-    @Override public void onCreate(Bundle state) {
+    private static final String SERVER="http://tvplug.xyz:8880";
+    private EditText username,password,deviceKey;
+    private TextView status,timer;
+    private LinearLayout form;
+    private android.widget.Spinner interval;
+    private final int[] minutes={0,10,15,30,60};
+    private Button refresh,connect,logout,settingsButton;
+    private boolean editing;
+    private final android.os.Handler clock=new android.os.Handler(android.os.Looper.getMainLooper());
+    private long due(){
+        SharedPreferences p=preferences(this);
+        return Math.max(p.getLong("attempt",0),p.getLong("lastSync",0))+p.getInt("minutes",10)*60000L;
+    }
+    private final Runnable tick=new Runnable(){public void run(){
+        SharedPreferences p=preferences(MainActivity.this);
+        if(p.contains("settings") && !editing && !foregroundSync && p.getInt("minutes",10)>0 && System.currentTimeMillis()>=due())startSync(false);
+        updateTimer();clock.postDelayed(this,1000);
+    }};
+    private void updateTimer(){
+        SharedPreferences p=preferences(this);
+        long seconds=Math.max(0,(due()-System.currentTimeMillis()+999)/1000);
+        timer.setText(p.getInt("minutes",10)==0?"Automatic checks off":String.format(java.util.Locale.UK,"Next check while open   %02d:%02d",seconds/60,seconds%60));
+    }
+    private final SharedPreferences.OnSharedPreferenceChangeListener listener=(p,k)->renderStatus();
+    private LinearLayout card(LinearLayout parent){
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);
+        android.graphics.drawable.GradientDrawable shape=new android.graphics.drawable.GradientDrawable();
+        shape.setColor(Color.WHITE);shape.setCornerRadius(dp(20));panel.setBackground(shape);
+        panel.setPadding(dp(20),dp(18),dp(20),dp(18));
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.bottomMargin=dp(14);
+        parent.addView(panel,params);return panel;
+    }
+    @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        getWindow().setStatusBarColor(Color.rgb(28, 16, 49));
-        getWindow().setNavigationBarColor(Color.rgb(28, 16, 49));
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(24), dp(28), dp(24), dp(24));
-        content.setBackgroundColor(Color.rgb(29, 19, 48));
-        scroll.addView(content, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+        getWindow().setStatusBarColor(0xff482678);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(0xfff3eff9);
+        scroll.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(0,insets.getSystemWindowInsetTop(),0,insets.getSystemWindowInsetBottom());return insets;});
         setContentView(scroll);
-        label(content, "Dream IPTV Connector", 28);
-        label(content, "Sync live TV, movies and series to DTV Service Updates.", 16);
-        status = label(content, "", 17);
-
-        server = field(content, "Xtream server URL", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        username = field(content, "Xtream username", InputType.TYPE_CLASS_TEXT);
-        password = field(content, "Xtream password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        try {
-            JSONObject saved=readSettings(this);
-            if(saved!=null){server.setText(saved.getString("url"));username.setText(saved.getString("username"));password.setText(saved.getString("password"));}
-        } catch(Exception ignored) {}
-        deviceKey = field(content, "Device key from admindtv.com/admin", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        connect = addButton(content, "Connect and sync", () -> startSync(true));
-        refresh = addButton(content, "Sync now", () -> startSync(false));
-        logout = addButton(content, "Log out", () -> {
-            getSystemService(JobScheduler.class).cancel(JOB);
-            preferences(this).edit().clear().apply();
-            server.setText(""); username.setText(""); password.setText(""); deviceKey.setText("");
-            renderStatus();
-        });
-        renderStatus();
-        if(preferences(this).contains("settings"))startSync(false);
+        LinearLayout page=new LinearLayout(this);page.setOrientation(1);page.setPadding(dp(20),dp(24),dp(20),dp(20));scroll.addView(page);
+        label(page,"Dream IPTV Connector",28);
+        LinearLayout dashboard=card(page);label(dashboard,"Catalogue",22);
+        status=label(dashboard,"",16);timer=label(dashboard,"",18);
+        refresh=addButton(dashboard,"Sync now",()->startSync(false));
+        settingsButton=addButton(dashboard,"Settings",()->{editing=!editing;renderStatus();});
+        form=card(page);label(form,"Connection settings",22);label(form,SERVER,16);
+        username=field(form,"Xtream username",InputType.TYPE_CLASS_TEXT);
+        password=field(form,"Xtream password",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        deviceKey=field(form,"Website key · leave blank if linked",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        label(form,"Automatic refresh",17);interval=new android.widget.Spinner(this);
+        interval.setAdapter(new android.widget.ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Off","10 min open · 15 min background","15 minutes","30 minutes","60 minutes"}));form.addView(interval);
+        for(int i=0;i<minutes.length;i++)if(minutes[i]==preferences(this).getInt("minutes",10))interval.setSelection(i);
+        try{JSONObject saved=readSettings(this);if(saved!=null){username.setText(saved.getString("username"));password.setText(saved.getString("password"));editing=!SERVER.equals(saved.optString("url"));}}catch(Exception ignored){editing=true;}
+        connect=addButton(form,"Save and sync",()->startSync(true));
+        logout=addButton(page,"Log out",()->{
+            getSystemService(JobScheduler.class).cancel(JOB);preferences(this).edit().clear().apply();
+            username.setText("");password.setText("");deviceKey.setText("");editing=false;interval.setSelection(1);renderStatus();
+        });renderStatus();
     }
-
-    @Override protected void onStart() {
-        super.onStart();
-        preferences(this).registerOnSharedPreferenceChangeListener(listener);
-        renderStatus();
+    @Override protected void onStart(){super.onStart();preferences(this).registerOnSharedPreferenceChangeListener(listener);renderStatus();clock.post(tick);}
+    @Override protected void onStop(){clock.removeCallbacks(tick);preferences(this).unregisterOnSharedPreferenceChangeListener(listener);super.onStop();}
+    private void renderStatus(){
+        SharedPreferences p=preferences(this);boolean linked=p.contains("settings");
+        int visible=android.view.View.VISIBLE,gone=android.view.View.GONE;
+        form.setVisibility(!linked||editing?visible:gone);settingsButton.setVisibility(linked?visible:gone);
+        refresh.setVisibility(linked?visible:gone);logout.setVisibility(linked?visible:gone);timer.setVisibility(linked?visible:gone);
+        settingsButton.setText(editing?"Close settings":"Settings");refresh.setEnabled(!foregroundSync);logout.setEnabled(!foregroundSync);connect.setEnabled(!foregroundSync);
+        refresh.setText(foregroundSync?"Checking catalogue…":"Sync now");
+        String message=foregroundSync?"Sync in progress…":p.getString("status",linked?"Ready to sync":"Enter your login and website key below.");
+        long time=p.getLong("lastSync",0);
+        status.setText(message+(time>0?"\nLast successful check  "+DateFormat.getDateTimeInstance().format(new Date(time)):""));
+        updateTimer();
     }
-    @Override protected void onStop() {
-        preferences(this).unregisterOnSharedPreferenceChangeListener(listener);
-        super.onStop();
-    }
-
-    private void renderStatus() {
-        SharedPreferences prefs=preferences(this);
-        boolean configured=prefs.contains("settings");
-        for(android.view.View field:new android.view.View[]{server,username,password,deviceKey,connect})field.setVisibility(configured?android.view.View.GONE:android.view.View.VISIBLE);
-        refresh.setVisibility(configured?android.view.View.VISIBLE:android.view.View.GONE);
-        logout.setVisibility(refresh.getVisibility());
-        logout.setEnabled(!foregroundSync);
-        refresh.setEnabled(configured&&!foregroundSync);
-        String message=prefs.getString("status",configured?"Waiting for catalogue sync.":"Enter the device key from DTV admin.");
-        long time=prefs.getLong("lastSync",0);
-        if(time>0)message+="\nLast successful sync: "+DateFormat.getDateTimeInstance().format(new Date(time));
-        status.setText((configured?"Signed in\n":"")+message);
-    }
-
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private TextView label(LinearLayout parent,String value,int size) {
         TextView view=new TextView(this);
-        view.setText(value); view.setTextSize(size); view.setTextColor(Color.WHITE);
+        view.setText(value); view.setTextSize(size); view.setTextColor(0xff332045);
         view.setPadding(0,0,0,dp(12)); parent.addView(view); return view;
     }
     private EditText field(LinearLayout parent,String hint,int type) {
         EditText view=new EditText(this);
         view.setSaveEnabled(false); view.setHint(hint); view.setInputType(type); view.setSingleLine(true);
-        view.setTextColor(Color.WHITE); view.setHintTextColor(Color.rgb(207,193,226));
+        view.setTextColor(0xff332045); view.setHintTextColor(0xff705e7f);
         parent.addView(view); return view;
     }
     private Button addButton(LinearLayout parent,String title,Runnable click) {
-        Button button=new Button(this); button.setText(title); button.setAllCaps(false);
+        Button button=new Button(this); button.setText(title); button.setAllCaps(false); button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff634091));button.setTextColor(Color.WHITE);
         button.setOnClickListener(view -> click.run()); parent.addView(button); return button;
     }
 
@@ -131,7 +139,8 @@ public class MainActivity extends Activity {
         if(foregroundSync)return;
         String code=deviceKey.getText().toString().trim();
         if(pairing&&(!code.isEmpty()||!preferences(this).contains("settings"))&&!code.matches("[a-f0-9]{48}")){status.setText("Enter the device key from DTV admin.");return;}
-        String url=server.getText().toString().trim().replaceFirst("/+$","");
+        String url=SERVER;
+        int selected=minutes[interval.getSelectedItemPosition()];
         String user=username.getText().toString(), pass=password.getText().toString();
         if(pairing){
             try {
@@ -140,7 +149,7 @@ public class MainActivity extends Activity {
             } catch(Exception error){status.setText("Enter the full Xtream server URL, including the port if required.");return;}
             if(user.isEmpty()||pass.isEmpty()){status.setText("Enter your Xtream username and password.");return;}
         }
-        foregroundSync=true;
+        foregroundSync=true; preferences(this).edit().putLong("attempt",System.currentTimeMillis()).apply();renderStatus();
         refresh.setEnabled(false); logout.setEnabled(false);
         status.setText(pairing?"Connecting to DTV Service Updates…":"Fetching the catalogue…");
         SYNC.execute(() -> {
@@ -150,15 +159,18 @@ public class MainActivity extends Activity {
                 if(pairing){
                     settings.put("url",url).put("username",user).put("password",pass);
                     writeSettings(this,settings);
-                    runOnUiThread(() -> {deviceKey.setText("");status.setText("Device paired. Fetching the Xtream catalogue…");});
+                    preferences(this).edit().putInt("minutes",selected).apply();
+                    runOnUiThread(() -> {editing=false;deviceKey.setText("");renderStatus();status.setText("Device paired. Fetching the Xtream catalogue…");});
                 }
                 // A scheduler restriction must never prevent the foreground sync.
                 boolean scheduled=false;
                 try {
                     JobScheduler scheduler=getSystemService(JobScheduler.class);
+                    int period=preferences(this).getInt("minutes",10);
+                    if(period==0){scheduler.cancel(JOB);scheduled=true;}else{
                     JobInfo background=new JobInfo.Builder(JOB,new ComponentName(this,SyncJob.class))
-                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build();
-                    scheduled=scheduler.schedule(background)==JobScheduler.RESULT_SUCCESS;
+                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(Math.max(15,period)*60000L).setPersisted(true).build();
+                    scheduled=scheduler.schedule(background)==JobScheduler.RESULT_SUCCESS;}
                 } catch(RuntimeException unavailable) { /* Manual sync remains available. */ }
                 preferences(this).edit().putBoolean("scheduleFailed",!scheduled).apply();
                 syncAndSave(this,settings);
@@ -182,6 +194,8 @@ public class MainActivity extends Activity {
         }finally{conn.disconnect();}
     }
     private static void syncAndSave(Context context,JSONObject settings) throws Exception {
+        if(!SERVER.equals(settings.optString("url")))throw new SyncFailure("Open Settings and save the login for "+SERVER+".");
+        preferences(context).edit().putLong("attempt",System.currentTimeMillis()).apply();
         JSONObject result=sendCatalogue(settings);
         if(Thread.currentThread().isInterrupted())return;
         JSONObject totals=result.getJSONObject("counts");
@@ -199,7 +213,7 @@ public class MainActivity extends Activity {
             running.put(params.getJobId(),SYNC.submit(() -> {
                 try {
                     JSONObject settings=readSettings(this);
-                    if(settings!=null)syncAndSave(this,settings);
+                    if(settings!=null && preferences(this).getInt("minutes",10)>0 && System.currentTimeMillis()-preferences(this).getLong("lastSync",0)>=preferences(this).getInt("minutes",10)*60000L)syncAndSave(this,settings);
                 } catch(Exception error) {
                     if(!Thread.currentThread().isInterrupted())
                         preferences(this).edit().putString("status",error instanceof SyncFailure?error.getMessage():"Sync failed. Check your network and try again.").apply();
