@@ -26,7 +26,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
-import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -45,7 +44,7 @@ public class MainActivity extends Activity {
     private static final int JOB = 8401;
     private static final int MAX_BODY = 24 * 1024 * 1024;
     private static final ExecutorService SYNC = Executors.newSingleThreadExecutor();
-    private EditText server, username, password, deviceKey;
+    private EditText deviceKey;
     private TextView status;
     private Button refresh;
     private final SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> renderStatus();
@@ -66,19 +65,13 @@ public class MainActivity extends Activity {
         label(content, "Sync live TV, movies and series to DTV Service Updates.", 16);
         status = label(content, "", 17);
 
-        server = field(content, "Xtream server URL", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        username = field(content, "Xtream username", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        password = field(content, "Xtream password", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         deviceKey = field(content, "Device key from admindtv.com/admin", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        try { JSONObject saved=readSettings(this); if(saved!=null)server.setText(saved.getString("url")); }
-        catch(Exception ignored) {}
-        addButton(content, "Save and enable hourly sync", () -> save());
-        refresh = addButton(content, "Sync now", () -> scheduleOnce());
+        addButton(content, "Connect and sync", () -> startSync(true));
+        refresh = addButton(content, "Sync now", () -> startSync(false));
         addButton(content, "Disconnect this device", () -> {
             getSystemService(JobScheduler.class).cancel(JOB);
-            getSystemService(JobScheduler.class).cancel(JOB+1);
             preferences(this).edit().clear().apply();
-            server.setText(""); username.setText(""); password.setText(""); deviceKey.setText("");
+            deviceKey.setText("");
             renderStatus();
         });
         renderStatus();
@@ -97,8 +90,8 @@ public class MainActivity extends Activity {
     private void renderStatus() {
         SharedPreferences prefs=preferences(this);
         boolean configured=prefs.contains("settings");
-        refresh.setEnabled(configured);
-        String message=prefs.getString("status",configured?"Hourly sync is enabled.":"Connect your Xtream account and enter a device key.");
+        refresh.setEnabled(configured&&!foregroundSync);
+        String message=prefs.getString("status",configured?"Hourly sync is enabled.":"Enter the device key from DTV admin.");
         long time=prefs.getLong("lastSync",0);
         if(time>0)message+="\nLast successful sync: "+DateFormat.getDateTimeInstance().format(new Date(time));
         status.setText(message);
@@ -121,34 +114,56 @@ public class MainActivity extends Activity {
         button.setOnClickListener(view -> click.run()); parent.addView(button); return button;
     }
 
-    private void save() {
+    private boolean foregroundSync;
+    private void startSync(boolean pairing) {
+        if(foregroundSync)return;
+        String code=deviceKey.getText().toString().trim();
+        if(pairing&&!code.matches("[a-f0-9]{48}")){status.setText("Enter the device key from DTV admin.");return;}
+        foregroundSync=true;
+        refresh.setEnabled(false);
+        status.setText(pairing?"Connecting to DTV Service Updates…":"Fetching the catalogue…");
+        SYNC.execute(() -> {
+            try {
+                JSONObject settings=pairing?redeemDeviceKey(code):readSettings(this);
+                if(settings==null)throw new SyncFailure("Connect using a device key first.");
+                if(pairing){
+                    writeSettings(this,settings);
+                    runOnUiThread(() -> {deviceKey.setText("");status.setText("Device paired. Fetching the Xtream catalogue…");});
+                    JobInfo background=new JobInfo.Builder(JOB,new ComponentName(this,SyncJob.class))
+                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(60*60*1000L).setPersisted(true).build();
+                    if(getSystemService(JobScheduler.class).schedule(background)!=JobScheduler.RESULT_SUCCESS)
+                        preferences(this).edit().putBoolean("scheduleFailed",true).apply();
+                }
+                syncAndSave(this,settings);
+            }catch(Exception error){
+                preferences(this).edit().putString("status",error instanceof SyncFailure?error.getMessage():"Connection failed. Check the phone’s network and try again.").apply();
+            }finally{runOnUiThread(() -> {foregroundSync=false;renderStatus();});}
+        });
+    }
+    private static JSONObject redeemDeviceKey(String code) throws Exception {
+        HttpURLConnection conn=open("https://admindtv.com/android-pair");
         try {
-            URI url=new URI(server.getText().toString().trim());
-            if (!("http".equalsIgnoreCase(url.getScheme()) || "https".equalsIgnoreCase(url.getScheme())) ||
-                    url.getHost()==null || url.getUserInfo()!=null || url.getRawQuery()!=null || url.getFragment()!=null) {
-                status.setText("Enter the full Xtream server address, including http:// or https://."); return;
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Authorization","Bearer "+code);
+            int status=conn.getResponseCode();
+            try(InputStream in=status==200?conn.getInputStream():conn.getErrorStream()){
+                JSONObject result=in==null?new JSONObject():new JSONObject(read(in,65536));
+                if(status!=200)throw new SyncFailure(result.optString("error","DTV pairing returned HTTP "+status+"."));
+                for(String field:new String[]{"url","username","password","deviceKey"})result.getString(field);
+                return result;
             }
-            String user=username.getText().toString(), pass=password.getText().toString(), key=deviceKey.getText().toString().trim();
-            if(user.isEmpty()||pass.isEmpty()||!key.matches("[a-f0-9]{48}")) {
-                status.setText("Enter the Xtream login and the 48-character device key."); return;
-            }
-            JSONObject settings=new JSONObject().put("url",url.toString().replaceFirst("/+$",""))
-                    .put("username",user).put("password",pass).put("deviceKey",key);
-            writeSettings(this,settings);
-            username.setText(""); password.setText(""); deviceKey.setText("");
-            JobScheduler scheduler=getSystemService(JobScheduler.class);
-            JobInfo recurring=job(JOB).setPeriodic(60*60*1000L).setPersisted(true).build();
-            if(scheduler.schedule(recurring)!=JobScheduler.RESULT_SUCCESS)status.setText("Could not enable hourly sync. You can still use Sync now.");
-            else scheduleOnce();
-        } catch(Exception error) { status.setText("Could not save the connection. Check the server address and device key."); }
+        }finally{conn.disconnect();}
     }
-    private JobInfo.Builder job(int id) {
-        return new JobInfo.Builder(id,new ComponentName(this,SyncJob.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY);
-    }
-    private void scheduleOnce() {
-        if(getSystemService(JobScheduler.class).schedule(job(JOB+1).setOverrideDeadline(30_000).build())==JobScheduler.RESULT_SUCCESS)
-            status.setText("Sync queued.");
-        else status.setText("Could not queue sync. Try again.");
+    private static void syncAndSave(Context context,JSONObject settings) throws Exception {
+        JSONObject result=sendCatalogue(settings);
+        if(Thread.currentThread().isInterrupted())return;
+        JSONObject totals=result.getJSONObject("counts");
+        String message="Connected and synced · "+totals.getInt("live")+" channels · "+totals.getInt("movies")
+                +" movies · "+totals.getInt("series")+" series";
+        if("baseline_saved".equals(result.optString("status")))message+="\nFirst catalogue saved.";
+        else if("delivery_pending".equals(result.optString("status")))message+="\nTelegram delivery is pending.";
+        if(preferences(context).getBoolean("scheduleFailed",false))message+="\nAndroid could not enable hourly sync. Use Sync now.";
+        preferences(context).edit().putString("status",message).putLong("lastSync",System.currentTimeMillis()).apply();
     }
 
     public static class SyncJob extends JobService {
@@ -157,16 +172,7 @@ public class MainActivity extends Activity {
             running.put(params.getJobId(),SYNC.submit(() -> {
                 try {
                     JSONObject settings=readSettings(this);
-                    if(settings!=null) {
-                        JSONObject result=sendCatalogue(settings);
-                        if(Thread.currentThread().isInterrupted())return;
-                        JSONObject totals=result.getJSONObject("counts");
-                        String message="Synced • "+totals.getInt("live")+" channels · "+totals.getInt("movies")
-                                +" movies · "+totals.getInt("series")+" series";
-                        if("baseline_saved".equals(result.optString("status")))message+="\nFirst catalogue saved.";
-                        else if("delivery_pending".equals(result.optString("status")))message+="\nTelegram delivery is pending.";
-                        preferences(this).edit().putString("status",message).putLong("lastSync",System.currentTimeMillis()).apply();
-                    }
+                    if(settings!=null)syncAndSave(this,settings);
                 } catch(Exception error) {
                     if(!Thread.currentThread().isInterrupted())
                         preferences(this).edit().putString("status",error instanceof SyncFailure?error.getMessage():"Sync failed. Check your network and try again.").apply();
