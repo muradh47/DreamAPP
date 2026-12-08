@@ -3,12 +3,11 @@ android {
     namespace = "com.monkeyiptv.player"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.monkeyiptv.player"
+        applicationId = "uk.admindtv.connector"
         minSdk = 23
         targetSdk = 35
-        versionCode = 3000064
-        versionName = "1.0.0-beta.61"
-        buildConfigField("String", "SERVER_URL", "\"http://tvplug.xyz:8880\"")
+        versionCode = 1
+        versionName = "1.0.0"
     }
     signingConfigs {
         create("dreamRelease") {
@@ -26,13 +25,5 @@ android {
             signingConfig = signingConfigs.getByName("dreamRelease")
         }
     }
-    buildFeatures { buildConfig = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
-}
-dependencies {
-    implementation("androidx.core:core:1.15.0")
-    implementation("androidx.media3:media3-exoplayer:1.6.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.6.1")
-    implementation("androidx.media3:media3-ui:1.6.1")
-    implementation("org.videolan.android:libvlc-all:3.6.0")
 }
