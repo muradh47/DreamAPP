@@ -46,7 +46,7 @@ public class MainActivity extends Activity {
     private static final ExecutorService SYNC = Executors.newSingleThreadExecutor();
     private EditText server, username, password, deviceKey;
     private TextView status;
-    private Button refresh;
+    private Button refresh, connect, logout;
     private final SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> renderStatus();
 
     @Override public void onCreate(Bundle state) {
@@ -73,15 +73,16 @@ public class MainActivity extends Activity {
             if(saved!=null){server.setText(saved.getString("url"));username.setText(saved.getString("username"));password.setText(saved.getString("password"));}
         } catch(Exception ignored) {}
         deviceKey = field(content, "Device key from admindtv.com/admin", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        addButton(content, "Connect and sync", () -> startSync(true));
+        connect = addButton(content, "Connect and sync", () -> startSync(true));
         refresh = addButton(content, "Sync now", () -> startSync(false));
-        addButton(content, "Disconnect this device", () -> {
+        logout = addButton(content, "Log out", () -> {
             getSystemService(JobScheduler.class).cancel(JOB);
             preferences(this).edit().clear().apply();
             server.setText(""); username.setText(""); password.setText(""); deviceKey.setText("");
             renderStatus();
         });
         renderStatus();
+        if(preferences(this).contains("settings"))startSync(false);
     }
 
     @Override protected void onStart() {
@@ -97,11 +98,15 @@ public class MainActivity extends Activity {
     private void renderStatus() {
         SharedPreferences prefs=preferences(this);
         boolean configured=prefs.contains("settings");
+        for(android.view.View field:new android.view.View[]{server,username,password,deviceKey,connect})field.setVisibility(configured?android.view.View.GONE:android.view.View.VISIBLE);
+        refresh.setVisibility(configured?android.view.View.VISIBLE:android.view.View.GONE);
+        logout.setVisibility(refresh.getVisibility());
+        logout.setEnabled(!foregroundSync);
         refresh.setEnabled(configured&&!foregroundSync);
-        String message=prefs.getString("status",configured?"Hourly sync is enabled.":"Enter the device key from DTV admin.");
+        String message=prefs.getString("status",configured?"Waiting for catalogue sync.":"Enter the device key from DTV admin.");
         long time=prefs.getLong("lastSync",0);
         if(time>0)message+="\nLast successful sync: "+DateFormat.getDateTimeInstance().format(new Date(time));
-        status.setText(message);
+        status.setText((configured?"Signed in\n":"")+message);
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -136,7 +141,7 @@ public class MainActivity extends Activity {
             if(user.isEmpty()||pass.isEmpty()){status.setText("Enter your Xtream username and password.");return;}
         }
         foregroundSync=true;
-        refresh.setEnabled(false);
+        refresh.setEnabled(false); logout.setEnabled(false);
         status.setText(pairing?"Connecting to DTV Service Updates…":"Fetching the catalogue…");
         SYNC.execute(() -> {
             try {
@@ -152,7 +157,7 @@ public class MainActivity extends Activity {
                 try {
                     JobScheduler scheduler=getSystemService(JobScheduler.class);
                     JobInfo background=new JobInfo.Builder(JOB,new ComponentName(this,SyncJob.class))
-                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(60*60*1000L).setPersisted(true).build();
+                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(15*60*1000L).setPersisted(true).build();
                     scheduled=scheduler.schedule(background)==JobScheduler.RESULT_SUCCESS;
                 } catch(RuntimeException unavailable) { /* Manual sync remains available. */ }
                 preferences(this).edit().putBoolean("scheduleFailed",!scheduled).apply();
@@ -184,7 +189,7 @@ public class MainActivity extends Activity {
                 +" movies · "+totals.getInt("series")+" series";
         if("baseline_saved".equals(result.optString("status")))message+="\nFirst catalogue saved.";
         else if("delivery_pending".equals(result.optString("status")))message+="\nTelegram delivery is pending.";
-        if(preferences(context).getBoolean("scheduleFailed",false))message+="\nAndroid could not enable hourly sync. Use Sync now.";
+        if(preferences(context).getBoolean("scheduleFailed",false))message+="\nAndroid could not enable background sync. Use Sync now.";
         preferences(context).edit().putString("status",message).putLong("lastSync",System.currentTimeMillis()).apply();
     }
 
