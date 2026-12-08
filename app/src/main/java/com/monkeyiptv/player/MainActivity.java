@@ -146,11 +146,16 @@ public class MainActivity extends Activity {
                     settings.put("url",url).put("username",user).put("password",pass);
                     writeSettings(this,settings);
                     runOnUiThread(() -> {deviceKey.setText("");status.setText("Device paired. Fetching the Xtream catalogue…");});
+                }
+                // A scheduler restriction must never prevent the foreground sync.
+                boolean scheduled=false;
+                try {
+                    JobScheduler scheduler=getSystemService(JobScheduler.class);
                     JobInfo background=new JobInfo.Builder(JOB,new ComponentName(this,SyncJob.class))
                         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(60*60*1000L).setPersisted(true).build();
-                    if(getSystemService(JobScheduler.class).schedule(background)!=JobScheduler.RESULT_SUCCESS)
-                        preferences(this).edit().putBoolean("scheduleFailed",true).apply();
-                }
+                    scheduled=scheduler.schedule(background)==JobScheduler.RESULT_SUCCESS;
+                } catch(RuntimeException unavailable) { /* Manual sync remains available. */ }
+                preferences(this).edit().putBoolean("scheduleFailed",!scheduled).apply();
                 syncAndSave(this,settings);
             }catch(Exception error){
                 preferences(this).edit().putString("status",error instanceof SyncFailure?error.getMessage():"Connection failed. Check the phone’s network and try again.").apply();
@@ -212,6 +217,7 @@ public class MainActivity extends Activity {
         JSONObject catalogue=new JSONObject();
         for(String[] type:types) {
             if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            try {
             JSONArray sourceCategories=readList(settings,type[1]),categories=new JSONArray();
             for(int i=0;i<sourceCategories.length();i++) {
                 JSONObject row=sourceCategories.getJSONObject(i);
@@ -233,6 +239,7 @@ public class MainActivity extends Activity {
                 items.put(item);
             }
             catalogue.put(type[0],new JSONObject().put("categories",categories).put("items",items));
+            } catch(org.json.JSONException invalid){throw new SyncFailure("Xtream returned an incomplete "+type[0]+" catalogue entry.");}
         }
         byte[] body=catalogue.toString().getBytes(StandardCharsets.UTF_8);
         if(body.length>MAX_BODY)throw new SyncFailure("The catalogue is too large to sync in one request.");
@@ -248,7 +255,7 @@ public class MainActivity extends Activity {
                 if(status>=400||!result.optBoolean("checked"))throw new SyncFailure(status==401?"Create a new device key in DTV admin.":result.optString("error","DTV sync returned HTTP "+status+"."));
                 return result;
             }
-        } finally {conn.disconnect();}
+        } catch(SyncFailure specific){throw specific;} catch(IOException | org.json.JSONException error){throw new SyncFailure("Catalogue read successfully. The website did not confirm the upload. Tap Sync now to retry.");} finally {conn.disconnect();}
     }
 
     private static JSONArray readList(JSONObject settings,String action) throws Exception {
@@ -261,6 +268,13 @@ public class MainActivity extends Activity {
             int code=conn.getResponseCode();
             if(code!=200)throw new SyncFailure("The Xtream server returned HTTP "+code+" while reading "+action+".");
             try(InputStream input=conn.getInputStream()){return new JSONArray(read(input,MAX_BODY));}
+        } catch(org.json.JSONException invalid){
+            throw new SyncFailure("Xtream returned an invalid list for "+action+". The previous catalogue was kept.");
+        } catch(java.net.SocketTimeoutException timeout){
+            throw new SyncFailure("Xtream timed out while reading "+action+". Tap Sync now to retry.");
+        } catch(SyncFailure specific){throw specific;
+        } catch(IOException unavailable){
+            throw new SyncFailure("Could not reach the Xtream server while reading "+action+". Check the server address and port in the app.");
         } finally {conn.disconnect();}
     }
 
