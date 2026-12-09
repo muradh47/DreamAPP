@@ -52,6 +52,11 @@ public class MainActivity extends Activity {
     private final int[] minutes={0,10,15,30,60};
     private Button refresh,connect,logout,settingsButton;
     private boolean editing;
+    private LinearLayout home,account,adminPanel;
+    private EditText adminPassword;
+    private TextView setupFeedback;
+    private int screen;
+    private final Button[] tabs=new Button[3];
     private final TextView[] totalsViews=new TextView[3];
     private TextView diagnostics;
     private ScrollView connectorPage;
@@ -89,19 +94,25 @@ public class MainActivity extends Activity {
         connectorPage=scroll;setContentView(scroll);
         LinearLayout page=new LinearLayout(this);page.setOrientation(1);page.setPadding(dp(20),dp(24),dp(20),dp(20));scroll.addView(page);
         TextView title=label(page,"DTV Service Updates",30);title.setTypeface(android.graphics.Typeface.DEFAULT,1);
-        LinearLayout dashboard=card(page);dashboard.setBackground(surface(0xff382057,20));TextView heading=label(dashboard,"Catalogue sync",24);heading.setTypeface(android.graphics.Typeface.DEFAULT,1);heading.setTextColor(Color.WHITE);
+        LinearLayout nav=new LinearLayout(this);page.addView(nav);
+        String[] destinations={"Overview","Connection","Admin"};
+        for(int i=0;i<destinations.length;i++){final int n=i;tabs[i]=addButton(nav,destinations[i],()->showScreen(n));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(50),1);lp.setMargins(dp(2),dp(3),dp(2),dp(16));tabs[i].setLayoutParams(lp);}
+        home=new LinearLayout(this);home.setOrientation(1);page.addView(home);
+        account=new LinearLayout(this);account.setOrientation(1);page.addView(account);
+        adminPanel=new LinearLayout(this);adminPanel.setOrientation(1);page.addView(adminPanel);
+        LinearLayout dashboard=card(home);dashboard.setBackground(surface(0xff382057,20));TextView heading=label(dashboard,"Catalogue sync",24);heading.setTypeface(android.graphics.Typeface.DEFAULT,1);heading.setTextColor(Color.WHITE);
         status=label(dashboard,"",16);status.setTextColor(0xffede2fb);timer=label(dashboard,"",16);timer.setTextColor(Color.WHITE);
         refresh=addButton(dashboard,"Sync now",()->startSync(false));
-        LinearLayout metrics=card(page);label(metrics,"Latest catalogue",20);LinearLayout strip=new LinearLayout(this);metrics.addView(strip);int index=0;for(String kind:new String[]{"Live TV","Movies","Series"}){LinearLayout column=new LinearLayout(this);column.setOrientation(1);strip.addView(column,new LinearLayout.LayoutParams(0,-2,1));totalsViews[index++]=label(column,"—",22);label(column,kind,14);}
-        LinearLayout health=card(page);label(health,"Background checks",20);diagnostics=label(health,"",16);
-        settingsButton=addButton(health,"Settings",()->{editing=!editing;renderStatus();});
-        LinearLayout admin=card(page);label(admin,"Service admin",22);
+        LinearLayout metrics=card(home);label(metrics,"Latest catalogue",20);LinearLayout strip=new LinearLayout(this);metrics.addView(strip);int index=0;for(String kind:new String[]{"Live TV","Movies","Series"}){LinearLayout column=new LinearLayout(this);column.setOrientation(1);strip.addView(column,new LinearLayout.LayoutParams(0,-2,1));totalsViews[index++]=label(column,"—",22);label(column,kind,14);}
+        LinearLayout health=card(home);label(health,"Background checks",20);diagnostics=label(health,"",16);
+        settingsButton=addButton(health,"Connection settings",()->showScreen(1));
+        LinearLayout admin=card(adminPanel);label(admin,"Service admin",22);
         String[][] sections={{"Groups","Catalogue"},{"Messages","Activity"},{"Settings"}};
         for(String[] pair:sections){
             LinearLayout row=new LinearLayout(this);admin.addView(row);
             for(String section:pair){Button tile=addButton(row,section+"  ›",()->openAdmin(section));LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,dp(54),1);size.setMargins(dp(3),dp(3),dp(3),dp(3));tile.setLayoutParams(size);tile.setBackgroundTintList(null);tile.setBackground(surface(0xffefe7f8,12));tile.setTextColor(0xff48265f);}
         }
-        form=card(page);label(form,"Connection settings",22);label(form,SERVER,16);
+        form=card(account);label(form,"Connection settings",22);label(form,SERVER,16);
         username=field(form,"Xtream username",InputType.TYPE_CLASS_TEXT);
         password=field(form,"Xtream password",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         label(form,"Automatic refresh",17);interval=new android.widget.Spinner(this);
@@ -109,11 +120,20 @@ public class MainActivity extends Activity {
         for(int i=0;i<minutes.length;i++)if(minutes[i]==preferences(this).getInt("minutes",10))interval.setSelection(i);
         try{JSONObject saved=readSettings(this);if(saved!=null){username.setText(saved.getString("username"));password.setText(saved.getString("password"));editing=!SERVER.equals(saved.optString("url"));}}catch(Exception ignored){editing=true;}
         addButton(form,"Android background settings",()->startActivity(new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName()))));
+        adminPassword=field(form,"DTV admin password",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        adminPassword.setVisibility(android.view.View.GONE);
+        setupFeedback=label(form,"",16);
         connect=addButton(form,"Save and sync",()->startSync(true));
-        logout=addButton(page,"Log out",()->{
+        logout=addButton(account,"Log out",()->{
             cancelChecks(this);preferences(this).edit().clear().apply();
-            username.setText("");password.setText("");editing=false;interval.setSelection(1);renderStatus();
-        });renderStatus();
+            username.setText("");password.setText("");adminPassword.setText("");interval.setSelection(1);showScreen(1);
+        });showScreen(preferences(this).contains("settings")&&!editing?0:1);
+    }
+    private void showScreen(int n){
+        screen=n;editing=n==1;
+        LinearLayout[] panels={home,account,adminPanel};
+        for(int i=0;i<panels.length;i++){panels[i].setVisibility(i==n?android.view.View.VISIBLE:android.view.View.GONE);tabs[i].setTextColor(i==n?Color.WHITE:0xff48265f);tabs[i].setBackgroundTintList(android.content.res.ColorStateList.valueOf(i==n?0xff56347d:0xffebe4f3));}
+        connectorPage.scrollTo(0,0);renderStatus();
     }
     private void openAdmin(String section){
         LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);panel.setFitsSystemWindows(true);
@@ -124,10 +144,6 @@ public class MainActivity extends Activity {
         adminWeb.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         adminWeb.setWebChromeClient(new android.webkit.WebChromeClient());
         adminWeb.setWebViewClient(new android.webkit.WebViewClient(){
-            @Override public void onPageFinished(android.webkit.WebView view,String url){
-                if(!section.equals("Link")||!url.startsWith("https://admindtv.com/admin")||adminWeb!=view)return;
-                view.evaluateJavascript("Boolean(document.getElementById(\u0027signout\u0027))",value->{if("true".equals(value)&&adminWeb==view){closeAdmin();startSync(true);}});
-            }
             @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,String url){
                 android.net.Uri u=android.net.Uri.parse(url);
                 if("https".equals(u.getScheme()) && "admindtv.com".equals(u.getHost()) && !u.getPath().startsWith("/downloads/"))return false;
@@ -179,11 +195,11 @@ public class MainActivity extends Activity {
     private void renderStatus(){
         SharedPreferences p=preferences(this);boolean linked=p.contains("settings");
         int visible=android.view.View.VISIBLE,gone=android.view.View.GONE;
-        form.setVisibility(!linked||editing?visible:gone);settingsButton.setVisibility(linked?visible:gone);
+        form.setVisibility(visible);settingsButton.setVisibility(linked?visible:gone);
         refresh.setVisibility(linked?visible:gone);logout.setVisibility(linked?visible:gone);timer.setVisibility(linked?visible:gone);
-        settingsButton.setText(editing?"Close settings":"Settings");refresh.setEnabled(!foregroundSync);logout.setEnabled(!foregroundSync);connect.setEnabled(!foregroundSync);
+        settingsButton.setText("Connection settings");refresh.setEnabled(!foregroundSync);logout.setEnabled(!foregroundSync);connect.setEnabled(!foregroundSync);
         refresh.setText(foregroundSync?"Checking catalogue…":"Sync now");
-        String message=foregroundSync?"Sync in progress…":p.getString("status",linked?"Ready to sync":"Enter your login and website key below.");
+        String message=foregroundSync?"Sync in progress…":p.getString("status",linked?"Ready to sync":"Set up your Xtream login in Connection.");
         long time=p.getLong("lastSync",0);
         long background=p.getLong("backgroundAttempt",0);
         if(linked && background>0)message+="\nLast background check started  "+DateFormat.getDateTimeInstance().format(new Date(background));
@@ -226,27 +242,30 @@ public class MainActivity extends Activity {
                 java.net.URI uri=new java.net.URI(url);
                 if(!("http".equalsIgnoreCase(uri.getScheme())||"https".equalsIgnoreCase(uri.getScheme()))||uri.getHost()==null||uri.getUserInfo()!=null||uri.getRawQuery()!=null||uri.getFragment()!=null)throw new Exception();
             } catch(Exception error){status.setText("Enter the full Xtream server URL, including the port if required.");return;}
-            if(user.isEmpty()||pass.isEmpty()){status.setText("Enter your Xtream username and password.");return;}
+            if(user.isEmpty()||pass.isEmpty()){setupFeedback.setText("Enter your Xtream username and password.");return;}
         }
+        String ownerPassword=adminPassword.getText().toString();
+        if(pairing)setupFeedback.setText("Saving connection…");
         foregroundSync=true; preferences(this).edit().putLong("attempt",System.currentTimeMillis()).apply();renderStatus();
         refresh.setEnabled(false); logout.setEnabled(false);
         status.setText(pairing?"Connecting to DTV Service Updates…":"Fetching the catalogue…");
         SYNC.execute(() -> {
             try {
                 JSONObject settings=readSettings(this);
-                if(pairing&&(settings==null||preferences(this).getBoolean("relink",false)))settings=linkWithAdmin();
+                if(pairing&&(settings==null||preferences(this).getBoolean("relink",false)))settings=linkWithAdmin(ownerPassword);
                 if(settings==null)throw new SyncFailure("Open Connection settings and save your login.");
                 if(pairing){
                     settings.put("url",url).put("username",user).put("password",pass);
                     writeSettings(this,settings);
                     preferences(this).edit().putInt("minutes",selected).remove("relink").apply();
-                    runOnUiThread(() -> {editing=false;renderStatus();status.setText("Device paired. Fetching the Xtream catalogue…");});
+                    runOnUiThread(() -> {adminPassword.setText("");adminPassword.setVisibility(android.view.View.GONE);setupFeedback.setText("");showScreen(0);status.setText("Device paired. Fetching the Xtream catalogue…");});
                 }
                 // A scheduler restriction must never prevent the foreground sync.
                 ensureSchedule();
                 syncAndSave(this,settings);
-            }catch(AdminLoginRequired login){runOnUiThread(()->openAdmin("Link"));
+            }catch(AdminLoginRequired login){runOnUiThread(()->{showScreen(1);adminPassword.setVisibility(android.view.View.VISIBLE);setupFeedback.setText("Enter the DTV admin password once to authorise this phone, then tap Save and sync.");adminPassword.requestFocus();});
             }catch(Exception error){
+                if(pairing)runOnUiThread(()->setupFeedback.setText(error instanceof SyncFailure?error.getMessage():"Unable to save. Check your network and try again."));
                 if(error instanceof LinkExpired)preferences(this).edit().putBoolean("relink",true).apply();
                 preferences(this).edit().putString("status",error instanceof SyncFailure?error.getMessage():"Connection failed. Check the phone’s network and try again.").apply();
             }finally{runOnUiThread(() -> {foregroundSync=false;renderStatus();});}
@@ -260,8 +279,19 @@ public class MainActivity extends Activity {
     }
     private static final class AdminLoginRequired extends IOException {}
     private static final class LinkExpired extends SyncFailure {LinkExpired(){super("Open Connection settings and tap Save and sync to reconnect.");}}
-    private JSONObject linkWithAdmin() throws Exception {
+    private JSONObject linkWithAdmin(String ownerPassword) throws Exception {
         String cookie=android.webkit.CookieManager.getInstance().getCookie("https://admindtv.com/admin");
+        if(!ownerPassword.isEmpty()){
+            HttpURLConnection auth=open("https://admindtv.com/admin/api/unlock");
+            try{
+                auth.setRequestMethod("POST");auth.setDoOutput(true);auth.setRequestProperty("Origin","https://admindtv.com");auth.setRequestProperty("X-DTV-Request","admin");auth.setRequestProperty("Content-Type","application/json");
+                byte[] body=new JSONObject().put("password",ownerPassword).toString().getBytes(StandardCharsets.UTF_8);
+                try(java.io.OutputStream out=auth.getOutputStream()){out.write(body);}
+                int status=auth.getResponseCode();if(status!=200)throw new SyncFailure(status==429?"Too many attempts. Try again later.":"Admin sign-in failed. Check the DTV admin password.");
+                String header=auth.getHeaderField("Set-Cookie");if(header==null)throw new AdminLoginRequired();
+                cookie=header.split(";",2)[0];android.webkit.CookieManager.getInstance().setCookie("https://admindtv.com",header);
+            }finally{auth.disconnect();}
+        }
         if(cookie==null||cookie.isEmpty())throw new AdminLoginRequired();
         HttpURLConnection conn=open("https://admindtv.com/admin/api/service-updates/link-phone");
         try {
