@@ -248,18 +248,35 @@ public class MainActivity extends Activity {
     private static final class SyncFailure extends IOException {
         SyncFailure(String message) { super(message); }
     }
+    private static final class SourceUnavailable extends IOException {
+        SourceUnavailable(String message){super(message);}
+    }
     private static JSONObject sendCatalogue(JSONObject settings) throws Exception {
+        JSONObject catalogue;
+        try {
+            catalogue=readCatalogue(settings,SERVER);
+        } catch(SourceUnavailable primary){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException();
+            try {
+                catalogue=readCatalogue(settings,"http://dtvplug.xyz:8880");
+            } catch(SourceUnavailable secondary){
+                throw new SyncFailure("Both catalogue servers failed. Primary: "+primary.getMessage()+" Alternate: "+secondary.getMessage());
+            }
+        }
+        return uploadCatalogue(settings,catalogue);
+    }
+    private static JSONObject readCatalogue(JSONObject settings,String server) throws Exception {
         String[][] types={{"live","get_live_categories","get_live_streams","stream_id"},{"movies","get_vod_categories","get_vod_streams","stream_id"},{"series","get_series_categories","get_series","series_id"}};
         JSONObject catalogue=new JSONObject();
         for(String[] type:types) {
             if(Thread.currentThread().isInterrupted())throw new InterruptedException();
             try {
-            JSONArray sourceCategories=readList(settings,type[1]),categories=new JSONArray();
+            JSONArray sourceCategories=readList(settings,server,type[1]),categories=new JSONArray();
             for(int i=0;i<sourceCategories.length();i++) {
                 JSONObject row=sourceCategories.getJSONObject(i);
                 categories.put(new JSONObject().put("category_id",row.getString("category_id")).put("category_name",row.getString("category_name")));
             }
-            JSONArray sourceItems=readList(settings,type[2]),items=new JSONArray();
+            JSONArray sourceItems=readList(settings,server,type[2]),items=new JSONArray();
             for(int i=0;i<sourceItems.length();i++) {
                 JSONObject row=sourceItems.getJSONObject(i);
                 JSONObject item=new JSONObject().put(type[3],row.getString(type[3])).put("name",row.getString("name"));
@@ -277,6 +294,9 @@ public class MainActivity extends Activity {
             catalogue.put(type[0],new JSONObject().put("categories",categories).put("items",items));
             } catch(org.json.JSONException invalid){throw new SyncFailure("Xtream returned an incomplete "+type[0]+" catalogue entry.");}
         }
+        return catalogue;
+    }
+    private static JSONObject uploadCatalogue(JSONObject settings,JSONObject catalogue) throws Exception {
         byte[] body=catalogue.toString().getBytes(StandardCharsets.UTF_8);
         if(body.length>MAX_BODY)throw new SyncFailure("The catalogue is too large to sync in one request.");
         HttpURLConnection conn=open(ENDPOINT);
@@ -294,23 +314,23 @@ public class MainActivity extends Activity {
         } catch(SyncFailure specific){throw specific;} catch(IOException | org.json.JSONException error){throw new SyncFailure("Catalogue read successfully. The website did not confirm the upload. Tap Sync now to retry.");} finally {conn.disconnect();}
     }
 
-    private static JSONArray readList(JSONObject settings,String action) throws Exception {
-        String base=settings.getString("url");
+    private static JSONArray readList(JSONObject settings,String base,String action) throws Exception {
         if(!base.endsWith("/player_api.php"))base+="/player_api.php";
         String url=base+"?username="+encode(settings.getString("username"))+"&password="+encode(settings.getString("password"))+"&action="+action;
         HttpURLConnection conn=open(url);
         try {
             conn.setRequestProperty("User-Agent","DreamIPTV-Android");
             int code=conn.getResponseCode();
+            if(code>=500&&code<=599)throw new SourceUnavailable("HTTP "+code+" reading "+action+".");
             if(code!=200)throw new SyncFailure("The Xtream server returned HTTP "+code+" while reading "+action+".");
             try(InputStream input=conn.getInputStream()){return new JSONArray(read(input,MAX_BODY));}
         } catch(org.json.JSONException invalid){
             throw new SyncFailure("Xtream returned an invalid list for "+action+". The previous catalogue was kept.");
         } catch(java.net.SocketTimeoutException timeout){
-            throw new SyncFailure("Xtream timed out while reading "+action+". Tap Sync now to retry.");
-        } catch(SyncFailure specific){throw specific;
+            throw new SourceUnavailable("Timeout reading "+action+".");
+        } catch(SourceUnavailable | SyncFailure specific){throw specific;
         } catch(IOException unavailable){
-            throw new SyncFailure("Could not reach the Xtream server while reading "+action+". Check the server address and port in the app.");
+            throw new SourceUnavailable("Network error reading "+action+".");
         } finally {conn.disconnect();}
     }
 
