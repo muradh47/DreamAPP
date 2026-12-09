@@ -52,6 +52,8 @@ public class MainActivity extends Activity {
     private final int[] minutes={0,10,15,30,60};
     private Button refresh,connect,logout,settingsButton;
     private boolean editing;
+    private ScrollView connectorPage;
+    private android.webkit.WebView adminWeb;
     private final android.os.Handler clock=new android.os.Handler(android.os.Looper.getMainLooper());
     private long due(){
         SharedPreferences p=preferences(this);
@@ -82,46 +84,82 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(0xff482678);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(0xfff3eff9);
         scroll.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(0,insets.getSystemWindowInsetTop(),0,insets.getSystemWindowInsetBottom());return insets;});
-        setContentView(scroll);
+        connectorPage=scroll;setContentView(scroll);
         LinearLayout page=new LinearLayout(this);page.setOrientation(1);page.setPadding(dp(20),dp(24),dp(20),dp(20));scroll.addView(page);
         label(page,"Dream IPTV Connector",28);
         LinearLayout dashboard=card(page);label(dashboard,"Catalogue",22);
         status=label(dashboard,"",16);timer=label(dashboard,"",18);
         refresh=addButton(dashboard,"Sync now",()->startSync(false));
         settingsButton=addButton(dashboard,"Settings",()->{editing=!editing;renderStatus();});
+        LinearLayout admin=card(page);label(admin,"Service admin",22);
+        for(String section:new String[]{"Groups","Catalogue","Messages","Activity","Settings"})
+            addButton(admin,section,()->openAdmin(section));
         form=card(page);label(form,"Connection settings",22);label(form,SERVER,16);
         username=field(form,"Xtream username",InputType.TYPE_CLASS_TEXT);
         password=field(form,"Xtream password",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         deviceKey=field(form,"Website key · leave blank if linked",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         label(form,"Automatic refresh",17);interval=new android.widget.Spinner(this);
-        interval.setAdapter(new android.widget.ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Off","10 min open · 15 min background","15 minutes","30 minutes","60 minutes"}));form.addView(interval);
+        interval.setAdapter(new android.widget.ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"Off","10 minutes · Android may defer background checks","15 minutes","30 minutes","60 minutes"}));form.addView(interval);
         for(int i=0;i<minutes.length;i++)if(minutes[i]==preferences(this).getInt("minutes",10))interval.setSelection(i);
         try{JSONObject saved=readSettings(this);if(saved!=null){username.setText(saved.getString("username"));password.setText(saved.getString("password"));editing=!SERVER.equals(saved.optString("url"));}}catch(Exception ignored){editing=true;}
+        addButton(form,"Android background settings",()->startActivity(new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName()))));
         connect=addButton(form,"Save and sync",()->startSync(true));
         logout=addButton(page,"Log out",()->{
-            getSystemService(JobScheduler.class).cancel(JOB);preferences(this).edit().clear().apply();
+            cancelChecks(this);preferences(this).edit().clear().apply();
             username.setText("");password.setText("");deviceKey.setText("");editing=false;interval.setSelection(1);renderStatus();
         });renderStatus();
     }
-    private void ensureSchedule(){
-        JobScheduler scheduler=getSystemService(JobScheduler.class);
-        int minutes=preferences(this).getInt("minutes",10);
-        boolean ok=true;
-        try {
-            if(minutes==0){scheduler.cancel(JOB);}
-            else {
-                long interval=Math.max(15,minutes)*60000L;
-                JobInfo existing=null;
-                for(JobInfo job:scheduler.getAllPendingJobs())if(job.getId()==JOB)existing=job;
-                if(existing==null||existing.getIntervalMillis()!=interval){
-                    JobInfo job=new JobInfo.Builder(JOB,new ComponentName(this,SyncJob.class))
-                            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(interval).setPersisted(true).build();
-                    ok=scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS;
-                }
+    private void openAdmin(String section){
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);panel.setFitsSystemWindows(true);
+        addButton(panel,"Back to connector",this::closeAdmin);
+        adminWeb=new android.webkit.WebView(this);
+        adminWeb.getSettings().setJavaScriptEnabled(true);
+        adminWeb.getSettings().setAllowFileAccess(false);adminWeb.getSettings().setAllowContentAccess(false);
+        adminWeb.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        adminWeb.setWebChromeClient(new android.webkit.WebChromeClient());
+        adminWeb.setWebViewClient(new android.webkit.WebViewClient(){
+            @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView view,String url){
+                android.net.Uri u=android.net.Uri.parse(url);
+                if("https".equals(u.getScheme()) && "admindtv.com".equals(u.getHost()) && !u.getPath().startsWith("/downloads/"))return false;
+                if("https".equals(u.getScheme()))try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,u));}catch(android.content.ActivityNotFoundException ignored){}
+                return true;
             }
-        } catch(RuntimeException unavailable){ok=false;}
-        preferences(this).edit().putBoolean("scheduleFailed",!ok).apply();
+        });
+        panel.addView(adminWeb,new LinearLayout.LayoutParams(-1,0,1));setContentView(panel);
+        adminWeb.loadUrl("https://admindtv.com/admin#"+section);
     }
+    private void closeAdmin(){
+        setContentView(connectorPage);
+        if(adminWeb!=null){((ViewGroup)adminWeb.getParent()).removeView(adminWeb);adminWeb.destroy();adminWeb=null;}
+    }
+    @Override public void onBackPressed(){if(adminWeb!=null)closeAdmin();else super.onBackPressed();}
+    private static void cancelChecks(Context context){
+        JobScheduler scheduler=context.getSystemService(JobScheduler.class);
+        scheduler.cancel(JOB);scheduler.cancel(JOB+1);scheduler.cancel(JOB+2);
+    }
+    private static synchronized void scheduleNext(Context context,int completed,boolean reset){
+        SharedPreferences prefs=preferences(context);
+        JobScheduler scheduler=context.getSystemService(JobScheduler.class);
+        int minutes=prefs.getInt("minutes",10);
+        if(minutes==0||!prefs.contains("settings")){cancelChecks(context);return;}
+        scheduler.cancel(JOB); // Remove the previous build's periodic job.
+        boolean ok=true;
+        try{
+            int next=completed==JOB+1?JOB+2:JOB+1;
+            for(JobInfo job:scheduler.getAllPendingJobs()){
+                if(job.getId()!=JOB+1 && job.getId()!=JOB+2)continue;
+                if(job.getId()==completed)continue;
+                if(!reset && prefs.getInt("scheduledMinutes",-1)==minutes)return;
+                scheduler.cancel(job.getId());
+            }
+            long delay=minutes*60000L;
+            JobInfo job=new JobInfo.Builder(next,new ComponentName(context,SyncJob.class))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setMinimumLatency(delay).setPersisted(true).build();
+            ok=scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS;
+        }catch(RuntimeException error){ok=false;}
+        prefs.edit().putBoolean("scheduleFailed",!ok).putInt("scheduledMinutes",minutes).apply();
+    }
+    private void ensureSchedule(){scheduleNext(this,0,false);}
     @Override protected void onStart(){super.onStart();if(preferences(this).contains("settings"))ensureSchedule();preferences(this).registerOnSharedPreferenceChangeListener(listener);renderStatus();clock.post(tick);}
     @Override protected void onStop(){clock.removeCallbacks(tick);preferences(this).unregisterOnSharedPreferenceChangeListener(listener);super.onStop();}
     private void renderStatus(){
@@ -191,6 +229,12 @@ public class MainActivity extends Activity {
             }finally{runOnUiThread(() -> {foregroundSync=false;renderStatus();});}
         });
     }
+    private static void reportAttempt(JSONObject settings,String state){
+        HttpURLConnection conn=null;
+        try{conn=open("https://admindtv.com/android-check");conn.setConnectTimeout(4000);conn.setReadTimeout(4000);
+            conn.setRequestMethod("POST");conn.setRequestProperty("Authorization","Bearer "+settings.getString("deviceKey"));conn.setRequestProperty("X-Check-State",state);conn.getResponseCode();
+        }catch(Exception ignored){}finally{if(conn!=null)conn.disconnect();}
+    }
     private static JSONObject redeemDeviceKey(String code) throws Exception {
         HttpURLConnection conn=open("https://admindtv.com/android-pair");
         try {
@@ -223,25 +267,25 @@ public class MainActivity extends Activity {
         private final java.util.Map<Integer, Future<?>> running = new java.util.concurrent.ConcurrentHashMap<>();
         @Override public boolean onStartJob(JobParameters params) {
             running.put(params.getJobId(),SYNC.submit(() -> {
-                boolean retry=false;
                 try {
                     JSONObject settings=readSettings(this);
                     if(settings!=null && preferences(this).getInt("minutes",10)>0){
                         preferences(this).edit().putLong("backgroundAttempt",System.currentTimeMillis()).apply();
+                        reportAttempt(settings,"started");
                         syncAndSave(this,settings);
                     }
                 } catch(Exception error) {
                     if(!Thread.currentThread().isInterrupted())
                         preferences(this).edit().putString("status",error instanceof SyncFailure?error.getMessage():"Sync failed. Check your network and try again.").apply();
-                    retry=preferences(this).contains("settings") && preferences(this).getInt("minutes",10)>0;
-                } finally { if(!Thread.currentThread().isInterrupted())jobFinished(params,retry); }
+                    try{JSONObject saved=readSettings(this);if(saved!=null)reportAttempt(saved,"failed");}catch(Exception ignored){}
+                } finally { if(!Thread.currentThread().isInterrupted()){scheduleNext(this,params.getJobId(),true);jobFinished(params,false);} }
             }));
             return true;
         }
         @Override public boolean onStopJob(JobParameters params) {
             Future<?> task=running.remove(params.getJobId());
             if(task!=null)task.cancel(true);
-            return params.getJobId()==JOB;
+            return preferences(this).contains("settings") && preferences(this).getInt("minutes",10)>0;
         }
     }
 
