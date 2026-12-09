@@ -133,6 +133,8 @@ public class MainActivity extends Activity {
         refresh.setText(foregroundSync?"Checking catalogue…":"Sync now");
         String message=foregroundSync?"Sync in progress…":p.getString("status",linked?"Ready to sync":"Enter your login and website key below.");
         long time=p.getLong("lastSync",0);
+        long background=p.getLong("backgroundAttempt",0);
+        if(linked && background>0)message+="\nLast background check started  "+DateFormat.getDateTimeInstance().format(new Date(background));
         status.setText(message+(time>0?"\nLast successful check  "+DateFormat.getDateTimeInstance().format(new Date(time)):""));
         updateTimer();
     }
@@ -221,13 +223,18 @@ public class MainActivity extends Activity {
         private final java.util.Map<Integer, Future<?>> running = new java.util.concurrent.ConcurrentHashMap<>();
         @Override public boolean onStartJob(JobParameters params) {
             running.put(params.getJobId(),SYNC.submit(() -> {
+                boolean retry=false;
                 try {
                     JSONObject settings=readSettings(this);
-                    if(settings!=null && preferences(this).getInt("minutes",10)>0 && System.currentTimeMillis()-preferences(this).getLong("lastSync",0)>=preferences(this).getInt("minutes",10)*60000L)syncAndSave(this,settings);
+                    if(settings!=null && preferences(this).getInt("minutes",10)>0){
+                        preferences(this).edit().putLong("backgroundAttempt",System.currentTimeMillis()).apply();
+                        syncAndSave(this,settings);
+                    }
                 } catch(Exception error) {
                     if(!Thread.currentThread().isInterrupted())
                         preferences(this).edit().putString("status",error instanceof SyncFailure?error.getMessage():"Sync failed. Check your network and try again.").apply();
-                } finally { if(!Thread.currentThread().isInterrupted())jobFinished(params,false); }
+                    retry=preferences(this).contains("settings") && preferences(this).getInt("minutes",10)>0;
+                } finally { if(!Thread.currentThread().isInterrupted())jobFinished(params,retry); }
             }));
             return true;
         }
