@@ -52,6 +52,8 @@ public class MainActivity extends Activity {
     private final int[] minutes={0,10,15,30,60};
     private Button refresh,connect,logout,settingsButton;
     private boolean editing;
+    private final TextView[] totalsViews=new TextView[3];
+    private TextView diagnostics;
     private ScrollView connectorPage;
     private android.webkit.WebView adminWeb;
     private final android.os.Handler clock=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -86,14 +88,19 @@ public class MainActivity extends Activity {
         scroll.setOnApplyWindowInsetsListener((v,insets)->{v.setPadding(0,insets.getSystemWindowInsetTop(),0,insets.getSystemWindowInsetBottom());return insets;});
         connectorPage=scroll;setContentView(scroll);
         LinearLayout page=new LinearLayout(this);page.setOrientation(1);page.setPadding(dp(20),dp(24),dp(20),dp(20));scroll.addView(page);
-        label(page,"Dream IPTV Connector",28);
-        LinearLayout dashboard=card(page);label(dashboard,"Catalogue",22);
-        status=label(dashboard,"",16);timer=label(dashboard,"",18);
+        TextView title=label(page,"DTV Service Updates",30);title.setTypeface(android.graphics.Typeface.DEFAULT,1);
+        LinearLayout dashboard=card(page);dashboard.setBackground(surface(0xff382057,20));TextView heading=label(dashboard,"Catalogue sync",24);heading.setTypeface(android.graphics.Typeface.DEFAULT,1);heading.setTextColor(Color.WHITE);
+        status=label(dashboard,"",16);status.setTextColor(0xffede2fb);timer=label(dashboard,"",16);timer.setTextColor(Color.WHITE);
         refresh=addButton(dashboard,"Sync now",()->startSync(false));
-        settingsButton=addButton(dashboard,"Settings",()->{editing=!editing;renderStatus();});
+        LinearLayout metrics=card(page);label(metrics,"Latest catalogue",20);LinearLayout strip=new LinearLayout(this);metrics.addView(strip);int index=0;for(String kind:new String[]{"Live TV","Movies","Series"}){LinearLayout column=new LinearLayout(this);column.setOrientation(1);strip.addView(column,new LinearLayout.LayoutParams(0,-2,1));totalsViews[index++]=label(column,"—",22);label(column,kind,14);}
+        LinearLayout health=card(page);label(health,"Background checks",20);diagnostics=label(health,"",16);
+        settingsButton=addButton(health,"Settings",()->{editing=!editing;renderStatus();});
         LinearLayout admin=card(page);label(admin,"Service admin",22);
-        for(String section:new String[]{"Groups","Catalogue","Messages","Activity","Settings"})
-            addButton(admin,section,()->openAdmin(section));
+        String[][] sections={{"Groups","Catalogue"},{"Messages","Activity"},{"Settings"}};
+        for(String[] pair:sections){
+            LinearLayout row=new LinearLayout(this);admin.addView(row);
+            for(String section:pair){Button tile=addButton(row,section+"  ›",()->openAdmin(section));LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(0,dp(54),1);size.setMargins(dp(3),dp(3),dp(3),dp(3));tile.setLayoutParams(size);tile.setBackgroundTintList(null);tile.setBackground(surface(0xffefe7f8,12));tile.setTextColor(0xff48265f);}
+        }
         form=card(page);label(form,"Connection settings",22);label(form,SERVER,16);
         username=field(form,"Xtream username",InputType.TYPE_CLASS_TEXT);
         password=field(form,"Xtream password",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
@@ -142,9 +149,13 @@ public class MainActivity extends Activity {
         JobScheduler scheduler=context.getSystemService(JobScheduler.class);
         int minutes=prefs.getInt("minutes",10);
         if(minutes==0||!prefs.contains("settings")){cancelChecks(context);return;}
-        scheduler.cancel(JOB); // Remove the previous build's periodic job.
+
         boolean ok=true;
         try{
+            long recovery=Math.max(30,minutes*2)*60000L;
+            boolean hasRecovery=false;
+            for(JobInfo scheduled:scheduler.getAllPendingJobs())if(scheduled.getId()==JOB && scheduled.getIntervalMillis()==recovery)hasRecovery=true;
+            if(!hasRecovery)scheduler.schedule(new JobInfo.Builder(JOB,new ComponentName(context,SyncJob.class)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(recovery).setPersisted(true).build());
             int next=completed==JOB+1?JOB+2:JOB+1;
             for(JobInfo job:scheduler.getAllPendingJobs()){
                 if(job.getId()!=JOB+1 && job.getId()!=JOB+2)continue;
@@ -174,7 +185,15 @@ public class MainActivity extends Activity {
         long background=p.getLong("backgroundAttempt",0);
         if(linked && background>0)message+="\nLast background check started  "+DateFormat.getDateTimeInstance().format(new Date(background));
         status.setText(message+(time>0?"\nLast successful check  "+DateFormat.getDateTimeInstance().format(new Date(time)):""));
+        String[] kinds={"live","movies","series"};
+        for(int i=0;i<kinds.length;i++){int n=p.getInt("count_"+kinds[i],-1);totalsViews[i].setText(n<0?"—":java.text.NumberFormat.getIntegerInstance().format(n));}
+        boolean restricted=android.os.Build.VERSION.SDK_INT>=28 && getSystemService(android.app.ActivityManager.class).isBackgroundRestricted();
+        boolean queued=false;for(JobInfo job:getSystemService(JobScheduler.class).getAllPendingJobs())if(job.getId()==JOB+1||job.getId()==JOB+2)queued=true;
+        diagnostics.setText(!linked?"Link the connector to enable scanning.":p.getInt("minutes",10)==0?"Automatic checks off":restricted?"Android restricts this app. Open Connection settings, then Android background settings.":queued?"Scheduled · "+p.getInt("minutes",10)+" minute target":"No pending scan detected. Open Connection settings and save.");
         updateTimer();
+    }
+    private android.graphics.drawable.GradientDrawable surface(int color,int radius){
+        android.graphics.drawable.GradientDrawable shape=new android.graphics.drawable.GradientDrawable();shape.setColor(color);shape.setCornerRadius(dp(radius));return shape;
     }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
     private TextView label(LinearLayout parent,String value,int size) {
@@ -189,7 +208,7 @@ public class MainActivity extends Activity {
         parent.addView(view); return view;
     }
     private Button addButton(LinearLayout parent,String title,Runnable click) {
-        Button button=new Button(this); button.setText(title); button.setAllCaps(false); button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff634091));button.setTextColor(Color.WHITE);
+        Button button=new Button(this); button.setText(title);button.setBackground(surface(0xff634091,12));button.setMinHeight(dp(48)); button.setAllCaps(false); button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff634091));button.setTextColor(Color.WHITE);
         button.setOnClickListener(view -> click.run()); parent.addView(button); return button;
     }
 
@@ -260,7 +279,7 @@ public class MainActivity extends Activity {
         if("baseline_saved".equals(result.optString("status")))message+="\nFirst catalogue saved.";
         else if("delivery_pending".equals(result.optString("status")))message+="\nTelegram delivery is pending.";
         if(preferences(context).getBoolean("scheduleFailed",false))message+="\nAndroid could not enable background sync. Use Sync now.";
-        preferences(context).edit().putString("status",message).putLong("lastSync",System.currentTimeMillis()).apply();
+        preferences(context).edit().putInt("count_live",totals.getInt("live")).putInt("count_movies",totals.getInt("movies")).putInt("count_series",totals.getInt("series")).putString("status",message).putLong("lastSync",System.currentTimeMillis()).apply();
     }
 
     public static class SyncJob extends JobService {
@@ -269,7 +288,7 @@ public class MainActivity extends Activity {
             running.put(params.getJobId(),SYNC.submit(() -> {
                 try {
                     JSONObject settings=readSettings(this);
-                    if(settings!=null && preferences(this).getInt("minutes",10)>0){
+                    if(settings!=null && preferences(this).getInt("minutes",10)>0 && (params.getJobId()!=JOB || System.currentTimeMillis()>=preferences(this).getLong("lastSync",0)+preferences(this).getInt("minutes",10)*60000L)){
                         preferences(this).edit().putLong("backgroundAttempt",System.currentTimeMillis()).apply();
                         reportAttempt(settings,"started");
                         syncAndSave(this,settings);
@@ -278,7 +297,7 @@ public class MainActivity extends Activity {
                     if(!Thread.currentThread().isInterrupted())
                         preferences(this).edit().putString("status",error instanceof SyncFailure?error.getMessage():"Sync failed. Check your network and try again.").apply();
                     try{JSONObject saved=readSettings(this);if(saved!=null)reportAttempt(saved,"failed");}catch(Exception ignored){}
-                } finally { if(!Thread.currentThread().isInterrupted()){scheduleNext(this,params.getJobId(),true);jobFinished(params,false);} }
+                } finally { if(!Thread.currentThread().isInterrupted()){scheduleNext(this,params.getJobId(),params.getJobId()!=JOB);jobFinished(params,false);} }
             }));
             return true;
         }
