@@ -103,7 +103,26 @@ public class MainActivity extends Activity {
             username.setText("");password.setText("");deviceKey.setText("");editing=false;interval.setSelection(1);renderStatus();
         });renderStatus();
     }
-    @Override protected void onStart(){super.onStart();preferences(this).registerOnSharedPreferenceChangeListener(listener);renderStatus();clock.post(tick);}
+    private void ensureSchedule(){
+        JobScheduler scheduler=getSystemService(JobScheduler.class);
+        int minutes=preferences(this).getInt("minutes",10);
+        boolean ok=true;
+        try {
+            if(minutes==0){scheduler.cancel(JOB);}
+            else {
+                long interval=Math.max(15,minutes)*60000L;
+                JobInfo existing=null;
+                for(JobInfo job:scheduler.getAllPendingJobs())if(job.getId()==JOB)existing=job;
+                if(existing==null||existing.getIntervalMillis()!=interval){
+                    JobInfo job=new JobInfo.Builder(JOB,new ComponentName(this,SyncJob.class))
+                            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(interval).setPersisted(true).build();
+                    ok=scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS;
+                }
+            }
+        } catch(RuntimeException unavailable){ok=false;}
+        preferences(this).edit().putBoolean("scheduleFailed",!ok).apply();
+    }
+    @Override protected void onStart(){super.onStart();if(preferences(this).contains("settings"))ensureSchedule();preferences(this).registerOnSharedPreferenceChangeListener(listener);renderStatus();clock.post(tick);}
     @Override protected void onStop(){clock.removeCallbacks(tick);preferences(this).unregisterOnSharedPreferenceChangeListener(listener);super.onStop();}
     private void renderStatus(){
         SharedPreferences p=preferences(this);boolean linked=p.contains("settings");
@@ -163,16 +182,7 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> {editing=false;deviceKey.setText("");renderStatus();status.setText("Device paired. Fetching the Xtream catalogue…");});
                 }
                 // A scheduler restriction must never prevent the foreground sync.
-                boolean scheduled=false;
-                try {
-                    JobScheduler scheduler=getSystemService(JobScheduler.class);
-                    int period=preferences(this).getInt("minutes",10);
-                    if(period==0){scheduler.cancel(JOB);scheduled=true;}else{
-                    JobInfo background=new JobInfo.Builder(JOB,new ComponentName(this,SyncJob.class))
-                        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(Math.max(15,period)*60000L).setPersisted(true).build();
-                    scheduled=scheduler.schedule(background)==JobScheduler.RESULT_SUCCESS;}
-                } catch(RuntimeException unavailable) { /* Manual sync remains available. */ }
-                preferences(this).edit().putBoolean("scheduleFailed",!scheduled).apply();
+                ensureSchedule();
                 syncAndSave(this,settings);
             }catch(Exception error){
                 preferences(this).edit().putString("status",error instanceof SyncFailure?error.getMessage():"Connection failed. Check the phone’s network and try again.").apply();
