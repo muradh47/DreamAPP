@@ -53,7 +53,6 @@ public class MainActivity extends Activity {
     private Button refresh,connect,logout,settingsButton;
     private boolean editing;
     private LinearLayout home,account,adminPanel;
-    private EditText adminPassword;
     private TextView setupFeedback;
     private int screen;
     private final Button[] tabs=new Button[3];
@@ -120,13 +119,11 @@ public class MainActivity extends Activity {
         for(int i=0;i<minutes.length;i++)if(minutes[i]==preferences(this).getInt("minutes",10))interval.setSelection(i);
         try{JSONObject saved=readSettings(this);if(saved!=null){username.setText(saved.getString("username"));password.setText(saved.getString("password"));editing=!SERVER.equals(saved.optString("url"));}}catch(Exception ignored){editing=true;}
         addButton(form,"Android background settings",()->startActivity(new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName()))));
-        adminPassword=field(form,"DTV admin password",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        adminPassword.setVisibility(android.view.View.GONE);
         setupFeedback=label(form,"",16);
         connect=addButton(form,"Save and sync",()->startSync(true));
         logout=addButton(account,"Log out",()->{
             cancelChecks(this);preferences(this).edit().clear().apply();
-            username.setText("");password.setText("");adminPassword.setText("");interval.setSelection(1);showScreen(1);
+            username.setText("");password.setText("");interval.setSelection(1);showScreen(1);
         });showScreen(preferences(this).contains("settings")&&!editing?0:1);
     }
     private void showScreen(int n){
@@ -244,7 +241,6 @@ public class MainActivity extends Activity {
             } catch(Exception error){status.setText("Enter the full Xtream server URL, including the port if required.");return;}
             if(user.isEmpty()||pass.isEmpty()){setupFeedback.setText("Enter your Xtream username and password.");return;}
         }
-        String ownerPassword=adminPassword.getText().toString();
         if(pairing)setupFeedback.setText("Saving connection…");
         foregroundSync=true; preferences(this).edit().putLong("attempt",System.currentTimeMillis()).apply();renderStatus();
         refresh.setEnabled(false); logout.setEnabled(false);
@@ -252,18 +248,34 @@ public class MainActivity extends Activity {
         SYNC.execute(() -> {
             try {
                 JSONObject settings=readSettings(this);
-                if(pairing&&(settings==null||preferences(this).getBoolean("relink",false)))settings=linkWithAdmin(ownerPassword);
+                if(pairing && (settings==null || preferences(this).getBoolean("relink",false))){
+                    if(settings==null)settings=new JSONObject();
+                    if(!settings.has("deviceKey") || !settings.optBoolean("approvalPending")){
+                        byte[] random=new byte[24];
+                        new java.security.SecureRandom().nextBytes(random);
+                        settings.put("deviceKey",asHex(random));
+                    }
+                    settings.put("approvalPending",true);
+                    settings.put("url",url).put("username",user).put("password",pass);
+                    writeSettings(this,settings);
+                    preferences(this).edit().putInt("minutes",selected).remove("relink").apply();
+                    String fingerprint=asHex(java.security.MessageDigest.getInstance("SHA-256").digest(settings.getString("deviceKey").getBytes(StandardCharsets.UTF_8)));
+                    runOnUiThread(()->{
+                        setupFeedback.setText("Approve this phone on the admin site, then return and tap Save and sync.");
+                        startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://admindtv.com/admin#approve-phone-"+fingerprint)));
+                    });
+                    return;
+                }
                 if(settings==null)throw new SyncFailure("Open Connection settings and save your login.");
                 if(pairing){
                     settings.put("url",url).put("username",user).put("password",pass);
                     writeSettings(this,settings);
                     preferences(this).edit().putInt("minutes",selected).remove("relink").apply();
-                    runOnUiThread(() -> {adminPassword.setText("");adminPassword.setVisibility(android.view.View.GONE);setupFeedback.setText("");showScreen(0);status.setText("Device paired. Fetching the Xtream catalogue…");});
+                    runOnUiThread(() -> {setupFeedback.setText("");showScreen(0);status.setText("Device paired. Fetching the Xtream catalogue…");});
                 }
                 // A scheduler restriction must never prevent the foreground sync.
                 ensureSchedule();
                 syncAndSave(this,settings);
-            }catch(AdminLoginRequired login){runOnUiThread(()->{showScreen(1);adminPassword.setVisibility(android.view.View.VISIBLE);setupFeedback.setText("Enter the DTV admin password once to authorise this phone, then tap Save and sync.");adminPassword.requestFocus();});
             }catch(Exception error){
                 if(pairing)runOnUiThread(()->setupFeedback.setText(error instanceof SyncFailure?error.getMessage():"Unable to save. Check your network and try again."));
                 if(error instanceof LinkExpired)preferences(this).edit().putBoolean("relink",true).apply();
@@ -277,36 +289,14 @@ public class MainActivity extends Activity {
             conn.setRequestMethod("POST");conn.setRequestProperty("Authorization","Bearer "+settings.getString("deviceKey"));conn.setRequestProperty("X-Check-State",state);conn.getResponseCode();
         }catch(Exception ignored){}finally{if(conn!=null)conn.disconnect();}
     }
-    private static final class AdminLoginRequired extends IOException {}
+    private static String asHex(byte[] bytes){StringBuilder value=new StringBuilder(bytes.length*2);for(byte b:bytes)value.append(String.format(java.util.Locale.ROOT,"%02x",b&255));return value.toString();}
     private static final class LinkExpired extends SyncFailure {LinkExpired(){super("Open Connection settings and tap Save and sync to reconnect.");}}
-    private JSONObject linkWithAdmin(String ownerPassword) throws Exception {
-        String cookie=android.webkit.CookieManager.getInstance().getCookie("https://admindtv.com/admin");
-        if(!ownerPassword.isEmpty()){
-            HttpURLConnection auth=open("https://admindtv.com/admin/api/unlock");
-            try{
-                auth.setRequestMethod("POST");auth.setDoOutput(true);auth.setRequestProperty("Origin","https://admindtv.com");auth.setRequestProperty("X-DTV-Request","admin");auth.setRequestProperty("Content-Type","application/json");
-                byte[] body=new JSONObject().put("password",ownerPassword).toString().getBytes(StandardCharsets.UTF_8);
-                try(java.io.OutputStream out=auth.getOutputStream()){out.write(body);}
-                int status=auth.getResponseCode();if(status!=200)throw new SyncFailure(status==429?"Too many attempts. Try again later.":"Admin sign-in failed. Check the DTV admin password.");
-                String header=auth.getHeaderField("Set-Cookie");if(header==null)throw new AdminLoginRequired();
-                cookie=header.split(";",2)[0];android.webkit.CookieManager.getInstance().setCookie("https://admindtv.com",header);
-            }finally{auth.disconnect();}
-        }
-        if(cookie==null||cookie.isEmpty())throw new AdminLoginRequired();
-        HttpURLConnection conn=open("https://admindtv.com/admin/api/service-updates/link-phone");
-        try {
-            conn.setRequestMethod("POST");conn.setRequestProperty("Cookie",cookie);
-            conn.setRequestProperty("Origin","https://admindtv.com");conn.setRequestProperty("X-DTV-Request","admin");
-            int status=conn.getResponseCode();if(status==401)throw new AdminLoginRequired();
-            if(status!=200)throw new SyncFailure("Website linking failed (HTTP "+status+").");
-            try(InputStream in=conn.getInputStream()){JSONObject result=new JSONObject(read(in,65536));result.getString("deviceKey");return result;}
-        }finally{conn.disconnect();}
-    }
     private static void syncAndSave(Context context,JSONObject settings) throws Exception {
         if(!SERVER.equals(settings.optString("url")))throw new SyncFailure("Open Settings and save the login for "+SERVER+".");
         preferences(context).edit().putLong("attempt",System.currentTimeMillis()).apply();
         JSONObject result=sendCatalogue(settings);
         if(Thread.currentThread().isInterrupted())return;
+        if(settings.optBoolean("approvalPending")){settings.remove("approvalPending");writeSettings(context,settings);}
         JSONObject totals=result.getJSONObject("counts");
         String message="Connected and synced · "+totals.getInt("live")+" channels · "+totals.getInt("movies")
                 +" movies · "+totals.getInt("series")+" series";
