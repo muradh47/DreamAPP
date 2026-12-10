@@ -250,21 +250,19 @@ public class MainActivity extends Activity {
                 JSONObject settings=readSettings(this);
                 if(pairing && (settings==null || preferences(this).getBoolean("relink",false))){
                     if(settings==null)settings=new JSONObject();
-                    if(!settings.has("deviceKey") || !settings.optBoolean("approvalPending")){
+                    if(!settings.optBoolean("claimPending")){
                         byte[] random=new byte[24];
                         new java.security.SecureRandom().nextBytes(random);
-                        settings.put("deviceKey",asHex(random));
+                        settings.put("deviceKey",asHex(random)).put("claimPending",true);
                     }
-                    settings.put("approvalPending",true);
                     settings.put("url",url).put("username",user).put("password",pass);
                     writeSettings(this,settings);
-                    preferences(this).edit().putInt("minutes",selected).remove("relink").apply();
-                    String fingerprint=asHex(java.security.MessageDigest.getInstance("SHA-256").digest(settings.getString("deviceKey").getBytes(StandardCharsets.UTF_8)));
-                    runOnUiThread(()->{
-                        setupFeedback.setText("Approve this phone on the admin site, then return and tap Save and sync.");
-                        startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://admindtv.com/admin#approve-phone-"+fingerprint)));
-                    });
-                    return;
+                }
+                if(settings!=null && settings.optBoolean("claimPending")){
+                    claimInstallation(settings.getString("deviceKey"));
+                    settings.remove("claimPending");
+                    settings.remove("approvalPending");
+                    writeSettings(this,settings);
                 }
                 if(settings==null)throw new SyncFailure("Open Connection settings and save your login.");
                 if(pairing){
@@ -288,6 +286,45 @@ public class MainActivity extends Activity {
         try{conn=open("https://admindtv.com/android-check");conn.setConnectTimeout(4000);conn.setReadTimeout(4000);
             conn.setRequestMethod("POST");conn.setRequestProperty("Authorization","Bearer "+settings.getString("deviceKey"));conn.setRequestProperty("X-Check-State",state);conn.getResponseCode();
         }catch(Exception ignored){}finally{if(conn!=null)conn.disconnect();}
+    }
+    private void claimInstallation(String deviceKey) throws Exception {
+        String ticket=installationTicket();
+        HttpURLConnection conn=open("https://admindtv.com/android-install");
+        try{
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Authorization","Bearer "+ticket);
+            conn.setRequestProperty("Content-Type","application/json");
+            conn.setDoOutput(true);
+            try(java.io.OutputStream out=conn.getOutputStream()){
+                out.write(new JSONObject().put("deviceKey",deviceKey).toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if(conn.getResponseCode()!=200)throw new SyncFailure("This download could not link. Install a fresh private download from DTV admin.");
+        }finally{conn.disconnect();}
+    }
+    private String installationTicket() throws Exception {
+        try(java.io.RandomAccessFile apk=new java.io.RandomAccessFile(getApplicationInfo().sourceDir,"r")){
+            apk.seek(apk.length()-22);
+            if(Integer.reverseBytes(apk.readInt())!=0x06054b50)throw new IOException("APK directory missing");
+            apk.skipBytes(12);
+            long central=(Integer.reverseBytes(apk.readInt()) & 0xffffffffL);
+            apk.seek(central-24);
+            long size=Long.reverseBytes(apk.readLong());
+            if(size<24 || size>central-8)throw new IOException("Invalid APK block");
+            apk.seek(central-size);
+            while(apk.getFilePointer()<central-24){
+                long length=Long.reverseBytes(apk.readLong());
+                long next=apk.getFilePointer()+length;
+                if(length<4 || next>central-24)break;
+                int id=Integer.reverseBytes(apk.readInt());
+                if(id==0x44545631 && length==52){
+                    byte[] bytes=new byte[48];apk.readFully(bytes);
+                    String ticket=new String(bytes,StandardCharsets.US_ASCII);
+                    if(ticket.matches("[a-f0-9]{48}"))return ticket;
+                }
+                apk.seek(next);
+            }
+        }
+        throw new SyncFailure("Install your private DTV admin download to link this phone.");
     }
     private static String asHex(byte[] bytes){StringBuilder value=new StringBuilder(bytes.length*2);for(byte b:bytes)value.append(String.format(java.util.Locale.ROOT,"%02x",b&255));return value.toString();}
     private static final class LinkExpired extends SyncFailure {LinkExpired(){super("Open Connection settings and tap Save and sync to reconnect.");}}
